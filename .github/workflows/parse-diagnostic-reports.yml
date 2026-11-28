@@ -1,5 +1,5 @@
 name: Parse private DAdA diagnostic report
-run-name: Parse private DAdA report 2026-11-28 01:09
+run-name: Parse private DAdA report 2026-11-28 23:52
 on:
   push:
     branches: [main]
@@ -28,7 +28,7 @@ jobs:
           GH_TOKEN: ${{ secrets.DADA_PRIVATE_TOKEN }}
           DADA_PRIVATE_TOKEN: ${{ secrets.DADA_PRIVATE_TOKEN }}
           DADA_PRIVATE_REPOSITORY: ${{ secrets.DADA_PRIVATE_REPOSITORY }}
-          DADA_REPORT_NAMES: DigiAutoStart-20261128-010901.zip
+          DADA_REPORT_NAMES: DigiAutoStart-20261128-235236.zip
         shell: bash
         run: |
           set -euo pipefail
@@ -38,6 +38,4 @@ jobs:
           fi
           python3 tools/parse_private_diagnostic_report.py
 
-# This run is pinned to the single report received at 2026-11-28 01:09:14 UTC.
-
-# Re-run after the 2026-11-28 report analysis partial write; same private report only.
+# This run is pinned to the single report received at 2026-11-28 23:52:36 UTC.
