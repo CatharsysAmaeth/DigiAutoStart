@@ -96,10 +96,10 @@ jobs:
             EXISTING_SHA="$(gh api "repos/$PRIVATE_ASSETS_REPOSITORY/contents/signing/debug.keystore.b64?ref=main" --jq '.sha' 2>/dev/null || true)"
             if [ -n "$EXISTING_SHA" ]; then
               jq --rawfile content "$KEY_B64" -n --arg message "build: replace invalid Debug signing key" --arg sha "$EXISTING_SHA" --arg branch "main" '{message:$message,content:$content,sha:$sha,branch:$branch}' |
-                gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/signing/debug.keystore.b64" --input -
+                gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/signing/debug.keystore.b64" --input - >/dev/null
             else
               jq --rawfile content "$KEY_B64" -n --arg message "build: add stable Debug signing key" --arg branch "main" '{message:$message,content:$content,branch:$branch}' |
-                gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/signing/debug.keystore.b64" --input -
+                gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/signing/debug.keystore.b64" --input - >/dev/null
             fi
           fi
 
@@ -291,10 +291,10 @@ jobs:
           EXISTING_SHA="$(gh api "repos/$PRIVATE_ASSETS_REPOSITORY/contents/$FILE?ref=main" --jq '.sha' 2>/dev/null || true)"
           if [ -n "$EXISTING_SHA" ]; then
             jq --rawfile content /tmp/debug-apk.base64 -n --arg message "build: publish Debug APK" --arg sha "$EXISTING_SHA" --arg branch "main" '{message:$message,content:$content,sha:$sha,branch:$branch}' |
-              gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/$FILE" --input -
+              gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/$FILE" --input - >/dev/null
           else
             jq --rawfile content /tmp/debug-apk.base64 -n --arg message "build: publish Debug APK" --arg branch "main" '{message:$message,content:$content,branch:$branch}' |
-              gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/$FILE" --input -
+              gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/$FILE" --input - >/dev/null
           fi
 
           BADGING="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK_DEBUG")"
@@ -336,10 +336,10 @@ jobs:
           VERSION_SHA="$(gh api "repos/$PRIVATE_ASSETS_REPOSITORY/contents/apk/version.json?ref=main" --jq '.sha' 2>/dev/null || true)"
           if [ -n "$VERSION_SHA" ]; then
             jq --rawfile content /tmp/debug-version.base64 -n --arg message "build: update Debug version metadata" --arg sha "$VERSION_SHA" --arg branch "main" '{message:$message,content:$content,sha:$sha,branch:$branch}' |
-              gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/apk/version.json" --input -
+              gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/apk/version.json" --input - >/dev/null
           else
             jq --rawfile content /tmp/debug-version.base64 -n --arg message "build: add Debug version metadata" --arg branch "main" '{message:$message,content:$content,branch:$branch}' |
-              gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/apk/version.json" --input -
+              gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/apk/version.json" --input - >/dev/null
           fi
 
       - name: Upload Release APKs as workflow artifacts
