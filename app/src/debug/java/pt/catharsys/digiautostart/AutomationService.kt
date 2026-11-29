@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.ActivityManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
@@ -49,8 +50,10 @@ class AutomationService : Service() {
         }
         startAsForeground()
         if (automationEnabled) registerScreenReceiver()
+        captureOwnProcessExitHistory()
+        UsageTimelineObserver.sync(this, "automation_service_started")
         DiagnosticsFeature.record(this, "automation_service_started",
-            "monitor_enabled=$automationEnabled,boot_launch=$bootLaunchRequested")
+            "monitor_enabled=$automationEnabled,boot_launch=$bootLaunchRequested,mode=${prefs.getInt(KEY_MODE, 2)},usage_access=${AutomationFeature.hasUsageAccess(this)},overlay_permission=${Settings.canDrawOverlays(this)}")
         if (bootLaunchRequested) {
             DiagnosticsFeature.record(this, "automation_boot_launch_scheduled", "delay_seconds=$BOOT_LAUNCH_DELAY_SECONDS")
             handler.postDelayed({
@@ -70,6 +73,7 @@ class AutomationService : Service() {
 
     override fun onDestroy() {
         unregisterScreenReceiver()
+        UsageTimelineObserver.sync(this, "automation_service_destroyed")
         DiagnosticsFeature.record(this, "automation_service_destroyed")
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -145,12 +149,14 @@ class AutomationService : Service() {
     }
 
     private fun decideOnScreenOff() {
+        UsageTimelineObserver.sync(this, "screen_off_broadcast")
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         val mode = prefs.getInt(KEY_MODE, 2)
         val targetWasLast = mode == 1 || wasTargetLastForeground()
         prefs.edit().putBoolean(KEY_SHOULD_LAUNCH, targetWasLast).apply()
         DiagnosticsFeature.record(this, "automation_screen_off_decision",
-            "mode=${if (mode == 1) "A" else "B"},target_was_last_foreground=$targetWasLast")
+            "mode=${if (mode == 1) "A" else "B"},target_was_last_foreground=$targetWasLast,usage_access=${AutomationFeature.hasUsageAccess(this)}",
+            cycleId = DiagnosticsFeature.currentCycleId(this))
     }
 
     private fun wasTargetLastForeground(): Boolean {
@@ -181,10 +187,12 @@ class AutomationService : Service() {
     }
 
     private fun handleScreenOn() {
+        UsageTimelineObserver.sync(this, "screen_on_broadcast")
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         val shouldLaunch = prefs.getBoolean(KEY_SHOULD_LAUNCH, false)
         prefs.edit().putBoolean(KEY_SHOULD_LAUNCH, false).apply()
-        DiagnosticsFeature.record(this, "automation_screen_on", "should_launch=$shouldLaunch")
+        DiagnosticsFeature.record(this, "automation_screen_on", "should_launch=$shouldLaunch",
+            cycleId = DiagnosticsFeature.currentCycleId(this))
         if (!shouldLaunch) return
         val delay = prefs.getInt(KEY_DELAY, 5).coerceIn(0, 30)
         DiagnosticsFeature.record(this, "automation_launch_scheduled", "reason=wake,delay_seconds=$delay")
@@ -210,7 +218,8 @@ class AutomationService : Service() {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             val launchRequestedAt = System.currentTimeMillis()
             startActivity(launchIntent)
-            DiagnosticsFeature.record(this, "automation_launch_start_activity_returned", "trigger=$reason")
+            DiagnosticsFeature.record(this, "automation_launch_start_activity_returned", "trigger=$reason,request_time_ms=$launchRequestedAt",
+                cycleId = DiagnosticsFeature.currentCycleId(this))
             handler.postDelayed({ verifyTargetForeground(reason, launchRequestedAt) }, VERIFY_LAUNCH_DELAY_MS)
         } catch (error: Exception) {
             DiagnosticsFeature.record(this, "automation_launch_exception",
@@ -219,6 +228,7 @@ class AutomationService : Service() {
     }
 
     private fun verifyTargetForeground(reason: String, launchRequestedAt: Long) {
+        UsageTimelineObserver.sync(this, "launch_foreground_check")
         val manager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val end = System.currentTimeMillis()
         val events = manager.queryEvents(launchRequestedAt, end) ?: return
@@ -235,19 +245,46 @@ class AutomationService : Service() {
         DiagnosticsFeature.record(
             this,
             if (targetResumed) "automation_launch_foreground_observed" else "automation_launch_foreground_not_observed",
-            "trigger=$reason,delay_ms=$VERIFY_LAUNCH_DELAY_MS"
+            "trigger=$reason,check_window_ms=$VERIFY_LAUNCH_DELAY_MS,request_time_ms=$launchRequestedAt",
+            cycleId = DiagnosticsFeature.currentCycleId(this)
         )
+    }
+
+    private fun captureOwnProcessExitHistory() {
+        if (Build.VERSION.SDK_INT < 30 || !DiagnosticsFeature.isCapturing(this)) return
+        val prefs = getSharedPreferences(DIAGNOSTICS_PREFS, MODE_PRIVATE)
+        val lastRecorded = prefs.getLong(KEY_LAST_DADA_EXIT_TIME, 0L)
+        try {
+            val manager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val entries = manager.getHistoricalProcessExitReasons(packageName, 0, 8)
+            val newEntries = entries.filter {
+                it.timestamp > lastRecorded && it.timestamp >= DiagnosticsFeature.sessionStartedAt(this)
+            }.sortedBy { it.timestamp }
+            for (entry in newEntries) {
+                DiagnosticsFeature.record(this, "dada_process_exit_history",
+                    "reason=${entry.reason},status=${entry.status},exit_time_ms=${entry.timestamp},source=own_package_history")
+                prefs.edit().putLong(KEY_LAST_DADA_EXIT_TIME, entry.timestamp).apply()
+            }
+        } catch (_: SecurityException) {
+            DiagnosticsFeature.record(this, "dada_process_exit_history_unavailable",
+                "reason=permission_denied,source=own_package_history")
+        } catch (error: RuntimeException) {
+            DiagnosticsFeature.record(this, "dada_process_exit_history_unavailable",
+                "reason=${error.javaClass.simpleName},source=own_package_history")
+        }
     }
 
     companion object {
         const val ACTION_STOP = "pt.catharsys.digiautostart.action.STOP_AUTOMATION"
         const val ACTION_BOOT_COMPLETED = "pt.catharsys.digiautostart.action.BOOT_COMPLETED"
         private const val PREFS = "digi_autostart"
+        private const val DIAGNOSTICS_PREFS = "digi_autostart_diagnostics"
         private const val KEY_ENABLED = "automation_enabled"
         private const val KEY_SHOULD_LAUNCH = "wake_should_launch"
         private const val KEY_MODE = "mode"
         private const val KEY_DELAY = "delay_seconds"
         private const val KEY_LAUNCH_ON_BOOT = "launch_digi_on_boot"
+        private const val KEY_LAST_DADA_EXIT_TIME = "last_dada_exit_time_ms"
         private const val TARGET_PACKAGE = "ro.digionline.tv"
         private const val LOOKBACK_MS = 24 * 60 * 60 * 1000L
         private const val VERIFY_LAUNCH_DELAY_MS = 5000L

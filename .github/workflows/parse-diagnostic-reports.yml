@@ -1,0 +1,42 @@
+name: Parse private DAdA diagnostic report
+run-name: Parse private DAdA report ${{ github.event.inputs.report_name || 'latest unprocessed' }}
+on:
+  workflow_dispatch:
+    inputs:
+      report_name:
+        description: Optional exact report filename; empty selects only the newest unprocessed report
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parse-private-dada-diagnostics
+  cancel-in-progress: false
+
+jobs:
+  parse-latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out public workflow code
+        uses: actions/checkout@v7
+
+      - name: Run parser selection and session identity tests
+        run: python3 -m unittest discover -s tools/tests -v
+
+      - name: Fetch, validate, redact and save report privately
+        env:
+          GH_TOKEN: ${{ secrets.DADA_PRIVATE_TOKEN }}
+          DADA_PRIVATE_TOKEN: ${{ secrets.DADA_PRIVATE_TOKEN }}
+          DADA_PRIVATE_REPOSITORY: ${{ secrets.DADA_PRIVATE_REPOSITORY }}
+          DADA_REPORT_NAME: ${{ github.event.inputs.report_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${DADA_PRIVATE_TOKEN:-}" ] || [ -z "${DADA_PRIVATE_REPOSITORY:-}" ]; then
+            echo "::error::Private diagnostics credentials are not configured."
+            exit 1
+          fi
+          python3 tools/parse_private_diagnostic_report.py

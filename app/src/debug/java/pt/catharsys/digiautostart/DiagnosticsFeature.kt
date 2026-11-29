@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.SystemClock
 import android.util.Base64
 import android.widget.Toast
 import org.json.JSONObject
@@ -18,6 +19,9 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -32,6 +36,8 @@ object DiagnosticsFeature {
     private const val MAX_ARCHIVE_BYTES = 48L * 1024L * 1024L
 
     private var receiver: BroadcastReceiver? = null
+    private val sequence = AtomicLong(0)
+    private val processInstanceId = UUID.randomUUID().toString()
 
     fun attach(context: Context) {
         if (!isCapturing(context) || receiver != null) return
@@ -41,7 +47,9 @@ object DiagnosticsFeature {
         }
         val instance = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
-                record(ctx, "screen_broadcast_received", "action=${intent.action}")
+                UsageTimelineObserver.sync(ctx, "diagnostics_screen_broadcast")
+                record(ctx, "screen_broadcast_received", "action=${intent.action},source=diagnostics_receiver",
+                    cycleId = currentCycleId(ctx))
             }
         }
         receiver = instance
@@ -67,20 +75,95 @@ object DiagnosticsFeature {
     fun isCapturing(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
 
-    fun record(context: Context, event: String, details: String = "") {
+    @Synchronized
+    fun record(
+        context: Context,
+        event: String,
+        details: String = "",
+        cycleId: Int? = null,
+        sourceEventTimeMs: Long? = null
+    ) {
         if (!isCapturing(context)) return
         val file = logFile(context)
         if (file.exists() && file.length() > MAX_LOG_BYTES) {
-            val previous = File(file.parentFile, "events.previous.jsonl")
+            val previous = previousLogFile(context)
             if (previous.exists()) previous.delete()
             file.renameTo(previous)
         }
-        val safeDetails = redact(details).replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ")
-        val safeEvent = redact(event).replace("\"", "")
-        val line = """{"time":"${isoNow()}","event":"$safeEvent","details":"$safeDetails"}""" + "\n"
+        val now = System.currentTimeMillis()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val json = JSONObject()
+            .put("time", isoAt(now))
+            .put("time_ms", now)
+            .put("elapsed_realtime_ms", SystemClock.elapsedRealtime())
+            .put("process_instance_id", processInstanceId)
+            .put("sequence", sequence.incrementAndGet())
+            .put("session_id", prefs.getString(KEY_SESSION_ID, "unassigned"))
+            .put("event", redact(event))
+            .put("details", redact(details))
+        cycleId?.let { json.put("cycle_id", it) }
+        sourceEventTimeMs?.let { json.put("source_event_time_ms", it) }
+        val line = json.toString() + "\n"
         file.parentFile?.mkdirs()
         file.appendText(line)
     }
+
+    fun startCapture(context: Context) {
+        val now = System.currentTimeMillis()
+        val sessionId = UUID.randomUUID().toString()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", true)
+            .putString(KEY_SESSION_ID, sessionId)
+            .putLong(KEY_SESSION_STARTED_MS, now)
+            .putLong(KEY_USAGE_CURSOR_MS, now)
+            .putInt(KEY_CYCLE_ID, 0)
+            .remove(KEY_NONINTERACTIVE_AT_MS)
+            .apply()
+        val automationPrefs = context.getSharedPreferences("digi_autostart", Context.MODE_PRIVATE)
+        record(context, "diagnostic_session_started",
+            "capture_mode=opt_in,automation_enabled=${automationPrefs.getBoolean("automation_enabled", false)},mode=${automationPrefs.getInt("mode", 2)},launch_on_boot=${automationPrefs.getBoolean("launch_digi_on_boot", false)},usage_access=${AutomationFeature.hasUsageAccess(context)},overlay_permission=${android.provider.Settings.canDrawOverlays(context)}")
+    }
+
+    fun stopCapture(context: Context) {
+        record(context, "diagnostic_session_stopped")
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", false)
+            .apply()
+    }
+
+    fun sessionStartedAt(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_SESSION_STARTED_MS, System.currentTimeMillis())
+
+    fun usageCursor(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_USAGE_CURSOR_MS, sessionStartedAt(context))
+
+    fun setUsageCursor(context: Context, value: Long) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_USAGE_CURSOR_MS, value)
+            .apply()
+    }
+
+    fun nextCycleId(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val value = prefs.getInt(KEY_CYCLE_ID, 0) + 1
+        prefs.edit().putInt(KEY_CYCLE_ID, value).apply()
+        return value
+    }
+
+    fun currentCycleId(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_CYCLE_ID, 0)
+
+    fun setNoninteractiveAt(context: Context, value: Long) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_NONINTERACTIVE_AT_MS, value)
+            .apply()
+    }
+
+    fun noninteractiveAt(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_NONINTERACTIVE_AT_MS, 0L)
 
     fun show(activity: Activity) {
         val state = if (isCapturing(activity)) "ATIVA" else "inativa"
@@ -95,15 +178,19 @@ object DiagnosticsFeature {
                 when (which) {
                     0 -> {
                         val enabled = !isCapturing(activity)
-                        activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                            .edit().putBoolean("enabled", enabled).apply()
-                        if (enabled) attach(activity.applicationContext) else detach(activity.applicationContext)
+                        if (enabled) {
+                            startCapture(activity.applicationContext)
+                            attach(activity.applicationContext)
+                        } else {
+                            stopCapture(activity.applicationContext)
+                            detach(activity.applicationContext)
+                        }
                         Toast.makeText(activity, if (enabled) "Recolha iniciada." else "Recolha parada.", Toast.LENGTH_SHORT).show()
                     }
                     1 -> createAndUpload(activity)
                     2 -> {
                         logFile(activity).delete()
-                        File(logFile(activity).parentFile, "events.previous.jsonl").delete()
+                        previousLogFile(activity).delete()
                         Toast.makeText(activity, "Registos apagados.", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -113,7 +200,11 @@ object DiagnosticsFeature {
     }
 
     private fun createAndUpload(activity: Activity) {
+        UsageTimelineObserver.sync(activity, "report_creation")
         val source = logFile(activity)
+        val reportSessionId = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SESSION_ID, "unassigned") ?: "unassigned"
+        val reportCaptureStartedAt = sessionStartedAt(activity)
         if (!source.exists() || source.length() == 0L) {
             Toast.makeText(activity, "Ainda não existem eventos. Inicia a recolha e reproduz o problema.", Toast.LENGTH_LONG).show()
             return
@@ -125,7 +216,7 @@ object DiagnosticsFeature {
             return
         }
 
-        Toast.makeText(activity, "A criar e enviar relatório…", Toast.LENGTH_LONG).show()
+        Toast.makeText(activity, "A criar e enviar relatório privado…", Toast.LENGTH_LONG).show()
         Thread {
             val message = try {
                 val exportDir = File(activity.cacheDir, "diagnostics").apply { mkdirs() }
@@ -148,13 +239,14 @@ object DiagnosticsFeature {
                         "android_release=${Build.VERSION.RELEASE}\n" +
                         "device_model=${redact(Build.MODEL)}\n" +
                         "manufacturer=${redact(Build.MANUFACTURER)}\n" +
-                        "brand=${redact(Build.BRAND)}\n" +
-                        "device=${redact(Build.DEVICE)}\n" +
-                        "product=${redact(Build.PRODUCT)}\n" +
-                        "build_fingerprint=${redact(Build.FINGERPRINT)}\n" +
-                        "security_patch=${Build.VERSION.SECURITY_PATCH}\n" +
-                        "supported_abis=${Build.SUPPORTED_ABIS.joinToString(",")}\n" +
                         "target_package=${TargetAppResolver.selectedPackage(activity) ?: "not_detected"}\n" +
+                        "diagnostic_session_id=$reportSessionId\n" +
+                        "capture_started_at_ms=$reportCaptureStartedAt\n" +
+                        "automation_enabled=${activity.getSharedPreferences("digi_autostart", Context.MODE_PRIVATE).getBoolean("automation_enabled", false)}\n" +
+                        "automation_mode=${activity.getSharedPreferences("digi_autostart", Context.MODE_PRIVATE).getInt("mode", 2)}\n" +
+                        "launch_on_boot=${activity.getSharedPreferences("digi_autostart", Context.MODE_PRIVATE).getBoolean("launch_digi_on_boot", false)}\n" +
+                        "usage_access_enabled=${AutomationFeature.hasUsageAccess(activity)}\n" +
+                        "overlay_permission=${android.provider.Settings.canDrawOverlays(activity)}\n" +
                         "evidence_files=${evidenceFiles.size}\n" +
                         "evidence_bytes=$evidenceBytes\n" +
                         "screen_broadcasts_are_observations_not_proof_of_standby_or_wake\n"
@@ -163,7 +255,7 @@ object DiagnosticsFeature {
                 val zip = File(exportDir, "DigiAutoStart-$stamp.zip")
                 ZipOutputStream(FileOutputStream(zip)).use { output ->
                     addZipEntry(output, "events.jsonl", redact(source.readText()))
-                    val previous = File(source.parentFile, "events.previous.jsonl")
+                    val previous = previousLogFile(activity)
                     if (previous.exists() && previous.length() > 0L) {
                         addZipEntry(output, "events.previous.jsonl", redact(previous.readText()))
                     }
@@ -218,7 +310,7 @@ object DiagnosticsFeature {
         value = value.replace(Regex("(?i)(authorization\\s*[:=]\\s*bearer\\s+)[^\\s\\\",]+"), "\$1[REDACTED]")
         value = value.replace(Regex("(?i)\\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"), "[REDACTED_TOKEN]")
         value = value.replace(
-            Regex("(?i)\\b(password|passwd|token|access[_-]?token|refresh[_-]?token|session(?:[_-]?id)?|api[_-]?key|pin|otp)\\s*[:=]\\s*(\"[^\"]*\"|'[^']*'|[^,\\s}]+)"),
+            Regex("(?i)\\b(password|passwd|token|access[_-]?token|refresh[_-]?token|auth[_-]?session|api[_-]?key|pin|otp)\\s*[:=]\\s*(\"[^\"]*\"|'[^']*'|[^,\\s}]+)"),
             "\$1=[REDACTED]"
         )
         value = value.replace(Regex("(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b"), "[REDACTED_EMAIL]")
@@ -255,8 +347,30 @@ object DiagnosticsFeature {
         }
     }
 
-    private fun logFile(context: Context): File =
-        File(context.filesDir, "diagnostics/events.jsonl").apply { parentFile?.mkdirs() }
+    private fun logFile(context: Context): File {
+        val sessionId = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SESSION_ID, null)
+        val name = sessionId?.let { "events-$it.jsonl" } ?: "events.jsonl"
+        return File(context.filesDir, "diagnostics/$name").apply { parentFile?.mkdirs() }
+    }
+
+    private fun previousLogFile(context: Context): File {
+        val sessionId = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SESSION_ID, null)
+        val name = sessionId?.let { "events-$it.previous.jsonl" } ?: "events.previous.jsonl"
+        return File(context.filesDir, "diagnostics/$name")
+    }
+
+    private fun isoAt(timestampMs: Long): String =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }
+            .format(Date(timestampMs))
 
     private fun isoNow(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US).format(Date())
+
+    private const val KEY_SESSION_ID = "session_id"
+    private const val KEY_SESSION_STARTED_MS = "session_started_ms"
+    private const val KEY_USAGE_CURSOR_MS = "usage_cursor_ms"
+    private const val KEY_CYCLE_ID = "cycle_id"
+    private const val KEY_NONINTERACTIVE_AT_MS = "noninteractive_at_ms"
 }

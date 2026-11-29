@@ -78,6 +78,17 @@ android {
     }
 }
 
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        if (variant.name == "android12Debug") {
+            variant.outputs.forEach { output ->
+                output.versionCode.set(34)
+                output.versionName.set("0.6.23")
+            }
+        }
+    }
+}
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.core:core:1.17.0")

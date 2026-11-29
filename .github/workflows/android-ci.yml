@@ -45,6 +45,9 @@ jobs:
         with:
           persist-credentials: true
 
+      - name: Test private report selection and session identity helpers
+        run: python3 -m unittest discover -s tools/tests -v
+
       - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
@@ -147,6 +150,29 @@ jobs:
           check_contains "$XML" 'canRetrieveWindowContent'
           echo "Debug accessibility service and its configuration are present in the APK."
 
+      - name: Verify Debug standby diagnostics instrumentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/android12/debug/app-android12-debug.apk"
+          BADGING="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK")"
+          grep -Fq "versionCode='34'" <<< "$BADGING"
+          grep -Fq "versionName='0.6.23'" <<< "$BADGING"
+          DEX_STRINGS="$(while IFS= read -r dex; do
+            unzip -p "$APK" "$dex" | strings
+          done < <(unzip -Z1 "$APK" | grep -E '^classes[0-9]*[.]dex$'))"
+          for marker in UsageTimelineObserver target_activity_usage_event diagnostic_session_started process_instance_id; do
+            if ! grep -F "$marker" <<< "$DEX_STRINGS" >/dev/null; then
+              echo "::error::Missing standby diagnostics marker: $marker"
+              exit 1
+            fi
+          done
+          if grep -Eq 'net/lingala/zip4j|DADA_DEBUG_REPORT_PASSWORD_B64|AES-256|decrypt_zip4j' <<< "$DEX_STRINGS"; then
+            echo "Password-based or AES diagnostics code found in Debug APK"
+            exit 1
+          fi
+          echo "Debug timeline instrumentation and Android 12 Debug identity verified."
+
       - name: Verify both Release APKs and variant isolation
         shell: bash
         run: |
@@ -156,6 +182,13 @@ jobs:
             echo "Verifying $variant Release APK..."
             APK="app/build/outputs/apk/$variant/release/app-$variant-release.apk"
             test -f "$APK"
+            BADGING="$($ANDROID_HOME/build-tools/36.0.0/aapt dump badging "$APK")"
+            grep -Fq "versionCode='33'" <<< "$BADGING"
+            if [ "$variant" = android12 ]; then
+              grep -Fq "versionName='0.6.22'" <<< "$BADGING"
+            else
+              grep -Fq "versionName='0.6.22-android9'" <<< "$BADGING"
+            fi
             MANIFEST="/tmp/$variant-release-manifest.txt"
             "$ANDROID_HOME/build-tools/36.0.0/aapt" dump xmltree "$APK" AndroidManifest.xml > "$MANIFEST"
 
@@ -202,6 +235,10 @@ jobs:
                 exit 1
               fi
             done
+            if printf '%s' "$DEX_STRINGS" | grep -Eq 'UsageTimelineObserver|diagnostic_session_started|process_instance_id'; then
+              echo "Debug-only timeline instrumentation leaked into $variant Release APK"
+              exit 1
+            fi
           done
 
       - name: Publish stable APKs as public GitHub Release assets
@@ -260,8 +297,9 @@ jobs:
               gh api --method PUT "repos/$PRIVATE_ASSETS_REPOSITORY/contents/$FILE" --input -
           fi
 
-          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)$/\1/p' app/build.gradle.kts | head -n1)"
-          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)"$/\1/p' app/build.gradle.kts | head -n1)"
+          BADGING="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK_DEBUG")"
+          VERSION_CODE="$(sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" <<< "$BADGING" | head -n1)"
+          VERSION_NAME="$(sed -nE "s/.*versionName='([^']+)'.*/\1/p" <<< "$BADGING" | head -n1)"
           APK_SHA256="$(sha256sum "$APK_DEBUG" | awk '{print $1}')"
           echo "Validated Debug APK SHA-256: $APK_SHA256"
 
@@ -305,7 +343,7 @@ jobs:
           fi
 
       - name: Upload Release APKs as workflow artifacts
-        if: success()
+        if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: DAdA-release-apks

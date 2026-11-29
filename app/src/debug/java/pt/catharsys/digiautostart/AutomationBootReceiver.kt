@@ -10,6 +10,7 @@ class AutomationBootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
             intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
 
+        UsageTimelineObserver.sync(context, "boot_receiver")
         val prefs = context.getSharedPreferences("digi_autostart", Context.MODE_PRIVATE)
         val enabled = prefs.getBoolean("automation_enabled", false)
         val launchOnBoot = intent.action == Intent.ACTION_BOOT_COMPLETED &&
