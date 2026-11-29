@@ -393,10 +393,13 @@ for log_name in ("events.previous.jsonl", "events.jsonl"):
         except json.JSONDecodeError:
             events.append({"source_log": log_name, "parse_error": "Invalid JSONL line", "line_preview": scrub(line[:500])})
 
-hermes_status = []
-if bundle_local and bundle_local.exists():
-    hermes_status = run_hermes(bundle_local, stem)
-jadx_status = run_jadx(dex_local_files, stem, base_apk_local if base_apk_local.exists() else None)
+# Runtime reports may contain preserved APK evidence, but parsing a report must
+# never rerun the already completed static DIGI analysis or install tools.
+# Raw evidence is preserved privately above for explicit future review.
+runtime_analysis_status = (
+    "Not run: runtime diagnostic parsing records events only; "
+    "preserved static artifacts are not re-decompiled."
+)
 
 out = WORK / (stem + ".md")
 parts = [
@@ -413,16 +416,12 @@ parts = [
     "## Private raw evidence", "",
     *[f"- {scrub(record)}" for record in evidence_records],
     "",
-    "## Hermes analysis status", "",
-    *([f"- {item}" for item in hermes_status] if hermes_status else ["- No Hermes bundle found in this report."]),
-    "",
-    "## JADX analysis status", "",
-    *([f"- {item}" for item in jadx_status] if jadx_status else ["- No DEX files found in this report."]),
+    "## Static analysis", "", f"- {runtime_analysis_status}",
     "",
     "## Events (JSON)", "", "~~~json", scrub(events), "~~~", "",
 ]
 out.write_text("\n".join(parts), encoding="utf-8")
-print(f"Validated {archive_name}: {len(events)} events; {len(evidence_records)} raw evidence files preserved privately; Hermes={','.join(hermes_status) or 'none'}; JADX={','.join(jadx_status) or 'none'}.")
+print(f"Validated {archive_name}: {len(events)} events; {len(evidence_records)} raw evidence files preserved privately; static analysis not run.")
 
 put_private_file(
     f"reports/parsed/{out.name}",

@@ -1,6 +1,8 @@
 import hashlib
+import ast
 import io
 import json
+import pathlib
 import unittest
 import uuid
 import zipfile
@@ -19,6 +21,16 @@ SESSION = "550e8400-e29b-41d4-a716-446655440000"
 
 
 class ReportSelectionTests(unittest.TestCase):
+    def test_runtime_parser_does_not_invoke_static_decompilers(self):
+        parser = pathlib.Path(__file__).parents[1] / "parse_private_diagnostic_report.py"
+        module = ast.parse(parser.read_text(encoding="utf-8"))
+        calls = [
+            node.func.id for node in ast.walk(module)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        ]
+        self.assertNotIn("run_hermes", calls)
+        self.assertNotIn("run_jadx", calls)
+
     def test_selects_single_newest_timestamped_report(self):
         self.assertEqual(
             select_report([
