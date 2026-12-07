@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.widget.EditText
 import android.widget.Toast
 
 /**
@@ -25,6 +26,7 @@ object DigiTvProbeFeature {
             "Mapear APK DIGI TV e Definições ZTE (leitura)",
             "Inspecionar aplicação e deep links (sem abrir)",
             "Testar deep link candidato para o canal 1",
+            "Testar deep link parametrizado (Common ID)",
             "Abrir DIGI TV normalmente",
             "Ativar observação da interface (Acessibilidade)",
             "Diagnósticos e envio de relatório"
@@ -36,9 +38,10 @@ object DigiTvProbeFeature {
                     0 -> DevicePackageMap.run(activity)
                     1 -> inspect(activity)
                     2 -> launchCandidate(activity)
-                    3 -> launchNormally(activity)
-                    4 -> explainAccessibilityProbe(activity)
-                    5 -> DiagnosticsFeature.show(activity)
+                    3 -> promptForChannelLaunch(activity)
+                    4 -> launchNormally(activity)
+                    5 -> explainAccessibilityProbe(activity)
+                    6 -> DiagnosticsFeature.show(activity)
                 }
             }
             .setNegativeButton("Fechar", null)
@@ -103,6 +106,28 @@ object DigiTvProbeFeature {
                 "exception=${error.javaClass.simpleName};message=${error.message ?: ""}")
             Toast.makeText(activity, "Não foi possível abrir o deep link: ${error.javaClass.simpleName}", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun promptForChannelLaunch(activity: Activity) {
+        val input = EditText(activity).apply {
+            hint = "Ex: rtp1-uuid ou common_id real"
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("Lançar canal parametrizado")
+            .setMessage("Introduza o common_id legítimo do canal:")
+            .setView(input)
+            .setPositiveButton("Lançar") { _, _ ->
+                val commonId = input.text.toString().trim()
+                if (commonId.isEmpty()) {
+                    Toast.makeText(activity, "O identifier/common_id não pode estar vazio.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val success = DigiTvChannelLauncher.launchChannel(activity, commonId, "probe_menu")
+                val msg = if (success) "Deep link enviado para $commonId." else "Falha ao enviar deep link."
+                Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun launchNormally(activity: Activity) {
